@@ -1,0 +1,4 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+# The shell carries the MSVC runtime: a fresh Windows without the VC++ redistributable starts it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

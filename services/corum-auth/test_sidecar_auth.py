@@ -1,0 +1,16 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+"""The CORUM app keeps the shared sidecar-key contract."""
+
+import unittest
+
+from picsou_sidecar import contract
+
+import main
+
+
+class SidecarAuthTest(contract.SidecarAuthContract):
+    app = main.app
+
+
+if __name__ == "__main__":
+    unittest.main()

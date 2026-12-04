@@ -1,0 +1,24 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+export type Theme = 'light' | 'dark' | 'system'
+
+export function getStoredTheme(): Theme {
+  return (localStorage.getItem('theme') as Theme) ?? 'system'
+}
+
+export function applyTheme(theme: Theme) {
+  const root = document.documentElement
+  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  root.classList.toggle('dark', dark)
+  // Astryx reads the mode from `data-theme` on <html>: its reset gives a root without one
+  // `color-scheme: light dark`, which draws native controls dark on a light page under a dark
+  // OS. The root Theme (app/providers.tsx) writes it too once React renders; public/theme-init.js
+  // writes it before the first paint.
+  root.dataset.theme = dark ? 'dark' : 'light'
+  localStorage.setItem('theme', theme)
+}
+
+export function initSystemThemeListener() {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (getStoredTheme() === 'system') applyTheme('system')
+  })
+}

@@ -1,0 +1,118 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { useState } from 'react'
+
+import { cn, deriveMonogram, firstGraphemes } from '@/lib/utils'
+
+/**
+ * A small monogram tile standing in for a merchant logo. Fully offline by design
+ * (the logo ADR forbids network fetches by default): the tile is a neutral grey unless the
+ * caller passes the brand's own colour. A hue hashed from the label used to tint every tile,
+ * which put a dozen unrelated colours on a list of operations and read as categories; the label
+ * beside the tile already names the merchant.
+ *
+ * Online logos are an opt-in cosmetic toggle: when the member enables them, callers
+ * pass a {@link MerchantAvatarProps.logoUrl} (see `useMerchantLogoUrl`) and the tile
+ * renders that image over the monogram, falling back to the monogram if it fails to
+ * load. The monogram is therefore always the safe default — a disabled or broken
+ * proxy is visually indistinguishable from "this brand has no logo".
+ */
+
+interface MerchantAvatarProps {
+  /** Canonical merchant label, e.g. "Carrefour". Drives the monogram. */
+  label?: string | null
+  /** Brand colour from the knowledge base (hex). Without it the tile is neutral. */
+  color?: string | null
+  /** Explicit monogram from the knowledge base; otherwise derived from the label. */
+  monogram?: string | null
+  /**
+   * Opt-in logo URL (e.g. `/api/merchants/42/logo`). When set, the image renders over the
+   * monogram and falls back to it on load error. Leave undefined to stay monogram-only.
+   */
+  logoUrl?: string | null
+  size?: 'sm' | 'md' | 'lg'
+  className?: string
+}
+
+const SIZE_CLASS: Record<NonNullable<MerchantAvatarProps['size']>, string> = {
+  sm: 'size-7 text-[0.65rem]',
+  md: 'size-9 text-xs',
+  lg: 'size-11 text-sm',
+}
+
+/** WCAG relative luminance of a #rrggbb colour, used to pick black/white text. */
+function hexLuminance(hex: string): number | null {
+  const m = /^#?([\da-f]{6})$/i.exec(hex.trim())
+  if (!m) return null
+  const int = parseInt(m[1]!, 16)
+  const channel = (c: number) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const r = channel((int >> 16) & 0xff)
+  const g = channel((int >> 8) & 0xff)
+  const b = channel(int & 0xff)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** Background and readable foreground: the brand colour when known, neutral otherwise. */
+function pickColors(color: string | null | undefined): {
+  background: string
+  foreground: string
+} {
+  if (color) {
+    const lum = hexLuminance(color)
+    // Unknown format → trust the colour and default to white text.
+    const foreground = lum !== null && lum > 0.6 ? '#1a1a1a' : '#ffffff'
+    return { background: color, foreground }
+  }
+  return { background: 'var(--color-background-gray)', foreground: 'var(--color-text-secondary)' }
+}
+
+export function MerchantAvatar({
+  label,
+  color,
+  monogram,
+  logoUrl,
+  size = 'md',
+  className,
+}: MerchantAvatarProps) {
+  const text = firstGraphemes(monogram?.trim() || deriveMonogram(label), 2)
+  const { background, foreground } = pickColors(color)
+
+  // The monogram is the base layer; the logo (if any) renders on top and is removed
+  // on load error, revealing the monogram. Reset the error flag *during render* when the URL
+  // changes (the "adjust state on prop change" pattern) so a recycled avatar slot re-attempts
+  // the new merchant's logo — no effect needed, and React skips committing the discarded render.
+  const [imgFailed, setImgFailed] = useState(false)
+  const [lastUrl, setLastUrl] = useState(logoUrl)
+  if (logoUrl !== lastUrl) {
+    setLastUrl(logoUrl)
+    setImgFailed(false)
+  }
+  const showImage = Boolean(logoUrl) && !imgFailed
+
+  return (
+    <span
+      aria-hidden="true"
+      title={label ?? undefined}
+      className={cn(
+        'relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full font-semibold leading-none',
+        SIZE_CLASS[size],
+        className,
+      )}
+      style={{ backgroundColor: background, color: foreground }}
+    >
+      {text}
+      {showImage && (
+        <img
+          src={logoUrl!}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgFailed(true)}
+          className="absolute inset-0 size-full rounded-full object-cover"
+        />
+      )}
+    </span>
+  )
+}

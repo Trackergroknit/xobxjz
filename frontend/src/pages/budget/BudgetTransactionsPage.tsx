@@ -1,0 +1,36 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router'
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
+import { CategorizeTab } from './CategorizeTab'
+import { OperationsTab } from './OperationsTab'
+
+type Shown = 'all' | 'toReview'
+
+/**
+ * `/budget/transactions` — the operations, and the ones still to classify as a filter of the
+ * same tab (`?show=toReview`) rather than a tab of their own: they are operations too, and the
+ * count on the tab already says when some wait.
+ */
+export function BudgetTransactionsPage() {
+  const { t } = useTranslation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const shown: Shown = searchParams.get('show') === 'toReview' ? 'toReview' : 'all'
+
+  const filter = (
+    <SegmentedControl
+      label={t('budget.transactions.shown')}
+      value={shown}
+      onChange={(next) => setSearchParams(next === 'toReview' ? { show: 'toReview' } : {}, { replace: true })}
+      size="sm"
+    >
+      <SegmentedControlItem value="all" label={t('budget.transactions.all')} />
+      {/* No count here: the tab above already carries it. */}
+      <SegmentedControlItem value="toReview" label={t('budget.transactions.toReview')} />
+    </SegmentedControl>
+  )
+
+  // Each view puts the switch at the start of its first line: beside the period for the operations,
+  // beside the search and the automation menu for the queue to classify.
+  return shown === 'toReview' ? <CategorizeTab leading={filter} /> : <OperationsTab leading={filter} />
+}

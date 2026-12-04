@@ -1,0 +1,4 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# uvicorn serves the /remote/view websocket through this package; the shared base
+# (services/base/requirements.txt) ships none, and no other sidecar needs one.
+websockets==17.4

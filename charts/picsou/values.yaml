@@ -1,0 +1,524 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# Default values for the Picsou chart.
+#
+# Picsou stores balances, transactions and bank session tokens. Like the Compose
+# stack, this chart is meant for a private cluster: keep the Ingress on an internal
+# hostname or behind a VPN, never on the public internet.
+
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  # Where the Picsou images live: the app image is this repository, a sidecar's is
+  # <this>/<sidecar>. CI sets it to the repository that publishes the chart, so a
+  # published chart always points at the registry its images were pushed to.
+  imageRepository: ghcr.io/cloeille/picsou-finance
+  # Tag applied to every Picsou image (app and sidecars) unless an image sets its
+  # own. Empty means the chart's appVersion: a published chart pins the images it
+  # was built with (a release, or one commit of main).
+  imageTag: ""
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+# ── Secrets ────────────────────────────────────────────────────────────────
+#
+# The chart needs two values shared between pods:
+#   sidecar-api-key    APP_SIDECAR_API_KEY, sent by the app to every sidecar
+#   postgres-password  password of the bundled or external PostgreSQL
+#
+# Two more are optional; when absent, the app generates them on first
+# boot and keeps them on the /data volume, exactly as the Compose stack does:
+#   jwt-secret             JWT_SECRET            (openssl rand -base64 48)
+#   crypto-encryption-key  CRYPTO_ENCRYPTION_KEY (openssl rand -base64 32)
+#
+# One more is optional, for single sign-on (see the README, "Single sign-on (OIDC)"):
+#   sso-client-secret      SSO_CLIENT_SECRET     (absent means a public client, PKCE only;
+#                          a blank ssoClientSecret keeps a stored key, see the README)
+#
+# Losing crypto-encryption-key makes every stored API secret and bank session
+# token unreadable: back up the /data volume, or provide the key yourself.
+# On an existing install, preserve /data/.secrets/crypto_key and jwt_secret:
+# environment values override these files. Copy their exact contents to the
+# Secret, or omit both keys while keeping persistent /data; never generate replacements.
+secrets:
+  # Name of an existing Secret holding the keys above (External Secrets, Sealed
+  # Secrets, …). Required with GitOps tools that render the chart with
+  # `helm template` (Argo CD): there `lookup` returns nothing, so a generated
+  # Secret would get new random values on every sync.
+  # Without app persistence this Secret MUST contain jwt-secret and crypto-encryption-key.
+  existingSecret: ""
+  # Used only when existingSecret is empty. Blank values are generated once and
+  # kept across `helm upgrade` (the Secret is looked up and never deleted).
+  # Quote numeric values in files; floating-point values fail to avoid changing digits.
+  sidecarApiKey: ""
+  postgresPassword: ""
+  jwtSecret: ""
+  cryptoEncryptionKey: ""
+  ssoClientSecret: ""
+
+# ── Application (frontend + backend in one image) ──────────────────────────
+app:
+  image:
+    # Empty means global.imageRepository.
+    repository: ""
+    tag: ""
+    pullPolicy: ""
+
+  # Flyway migrates on startup and /data is ReadWriteOnce: run exactly one pod and
+  # never two versions side by side. Values above one fail rendering; zero scales down.
+  replicaCount: 1
+
+  # Plain environment variables for the app and migration Job. Values render as strings.
+  # Explicit entries replace generated app variables by name.
+  # Settings stored by the setup wizard (redirect URI, allowed origins, secure
+  # cookies) take precedence over these once setup has completed — change them
+  # in Admin afterwards.
+  env:
+    SPRING_PROFILES_ACTIVE: prod
+    # SECURE_COOKIES: "true"
+    # ALLOWED_ORIGINS: https://picsou.example.com
+    # HSTS_ENABLED: "true"          # only with a publicly trusted certificate
+    # APP_UPDATE_CHECK_ENABLED: "false"
+    # APP_TELEMETRY_DSN: ""
+    # One exact IPv4 address the backend trusts for X-Forwarded-For (ADR 2026-10-31,
+    # trusted proxy client addresses). Set it only when the ingress controller
+    # reaches the app from a single stable address; see the chart README.
+    # PICSOU_PROXY_IP: 10.0.0.10
+    # Single sign-on (OIDC), on only when SSO_ISSUER_URI and SSO_CLIENT_ID are both set.
+    # The client secret goes in the Secret (secrets.ssoClientSecret), not here.
+    # Redirect URI: https://<host>/login/sso/callback
+    # Post-logout URI (only with SSO_IDP_LOGOUT=true): https://<host>/login
+    # SSO_ISSUER_URI: https://idp.example.com   # must equal the discovery `issuer` exactly
+    # SSO_CLIENT_ID: picsou
+    # SSO_PROVIDER_NAME: SSO                    # button label (max 40 characters)
+    # SSO_SCOPES: openid,profile,email
+    # SSO_GROUPS_CLAIM: groups
+    # SSO_ADMIN_GROUP: ""                       # enables SSO first admin and role sync
+    # SSO_SESSION_REVALIDATE_AFTER: 24h
+    # SSO_IDP_LOGOUT: "false"
+  # Raw EnvVar entries, for valueFrom and anything env cannot express.
+  # Overrides env by name; duplicate names within extraEnv fail rendering.
+  extraEnv: []
+  # Cannot override generated env entries (including SPRING_DATASOURCE_URL,
+  # SPRING_DATASOURCE_USERNAME and POSTGRES_PASSWORD): Kubernetes gives env priority.
+  # Use app.env or app.extraEnv to override them in both the app and migration Job.
+  envFrom: []
+
+  # Mount an RSA private key for Enable Banking from a Secret instead of
+  # generating it in the wizard (which stores it under /data/keys). The file is
+  # 0440, owned by root and by podSecurityContext.fsGroup, which must stay set.
+  enableBanking:
+    existingSecret: ""
+    key: enablebanking.pem
+
+  persistence:
+    # Disabling requires both secrets.jwtSecret and secrets.cryptoEncryptionKey,
+    # or secrets.existingSecret containing both keys, to survive pod replacement.
+    enabled: true
+    # Holds the generated secrets, the Enable Banking keys and the wizard's state.
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+    annotations: {}
+
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+
+  # One native process: about 10 MiB resident at rest. The limit leaves room for large imports and exports.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+  # The image runs one process as uid/gid 1000. fsGroup hands the /data volume to that group
+  # at mount time; OnRootMismatch skips the recursive change once ownership is right. A volume
+  # whose storage driver ignores fsGroup (some NFS/CIFS) must be made writable for uid 1000
+  # outside the cluster.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  # Liveness and startup use /actuator/health/liveness, which ignores the database: once the app
+  # has started, an outage must not restart it in a loop. Flyway runs during startup, so a
+  # database that is unreachable then fails startup, the process exits and the kubelet restarts the
+  # container (with back-off). Readiness uses /actuator/health, which covers the database and
+  # holds traffic back until it is up. The startup probe gives the migrations five minutes
+  # (30 x 10 s) before liveness starts; the kubelet restarts a container that is still not live
+  # after that, as it restarts one that exits.
+  startupProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    periodSeconds: 10
+    failureThreshold: 30
+  readinessProbe:
+    httpGet:
+      path: /actuator/health
+      port: http
+    periodSeconds: 10
+    failureThreshold: 3
+  livenessProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    periodSeconds: 30
+    failureThreshold: 3
+
+  # Also inherited by the migration Job, including mesh injection opt-outs.
+  podAnnotations: {}
+  # Selector keys app.kubernetes.io/{name,instance,component} are reserved and ignored.
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Also mounted by the migration Job, e.g. database CA certificates.
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# helm test uses wget; override the repository for clusters with registry mirrors.
+# Pull credentials and scheduling constraints come from global/app settings.
+tests:
+  image:
+    repository: busybox
+    tag: "1.37"
+    pullPolicy: ""
+
+# ── Release migrations ─────────────────────────────────────────────────────
+#
+# A pre-upgrade hook Job that migrates and verifies the schema with the new image
+# before the app is replaced. It does not back up the database: take a backup
+# (pg_dump via kubectl exec into the PostgreSQL pod, operator backup, snapshot)
+# before every upgrade. See README for a NetworkPolicy-compatible pg_dump command.
+# Use helm upgrade --timeout 35m for the default 1800s deadline. If increased,
+# set --timeout longer than activeDeadlineSeconds, allowing time for pod startup.
+#
+# Argo CD maps Helm pre-upgrade hooks to PreSync, which also runs on the first
+# sync, before the bundled PostgreSQL exists. Disable it for the first sync, or
+# use an external database.
+migrationJob:
+  enabled: true
+  activeDeadlineSeconds: 1800
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# ── Exposure ───────────────────────────────────────────────────────────────
+#
+# TLS terminates on the Ingress or Gateway, with whatever certificate source the
+# cluster uses (cert-manager, an internal CA, a wildcard Secret). Bank sync needs
+# HTTPS: Enable Banking rejects plain-HTTP callback URLs. The controller must send
+# X-Forwarded-Proto: https (ingress-nginx, Traefik and HAProxy do by default),
+# otherwise login and the wizard's Origins step fail with 403.
+#
+# Open the setup wizard on the final https:// URL: it stores the callback URL,
+# allowed origins and cookie flag derived from the address it is opened on.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # cert-manager.io/cluster-issuer: internal-ca
+  hosts:
+    - host: picsou.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: picsou-tls
+  #    hosts:
+  #      - picsou.example.com
+
+# Gateway API alternative to the Ingress.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  #  - name: internal-gateway
+  #    namespace: gateway
+  #    sectionName: https
+  hostnames:
+    - picsou.example.com
+
+# ── Bank and broker sidecars ───────────────────────────────────────────────
+#
+# Each sidecar is a small API the app calls with the user's provider login. The
+# backend accepts plain HTTP to a sidecar only on a single-label host name, which
+# is what the chart's Service names are (same namespace as the app).
+#
+# Disable the ones you do not use to save memory: the Chromium and Firefox based
+# ones are the heaviest.
+# Sidecar persistence needs enabled and mountPath; PVC accessModes default to
+# [ReadWriteOnce] and size to 1Gi unless set on the sidecar.
+sidecarDefaults:
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  resources:
+    requests:
+      cpu: 20m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 15
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 20
+    periodSeconds: 30
+    failureThreshold: 3
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Run the 6 pure-HTTP bank connectors (bourso-auth, cic-auth, cmes-auth,
+# degiro-auth, natixis-auth, sofidy-auth) natively in-process in the app
+# container (sets APP_NATIVE_SIDECARS="true" and skips deploying those 6
+# deprecated Python sidecar pods). Stays false by default until the next
+# release; explicit app.env.<BANK>_AUTH_URL overrides still take precedence.
+nativeSidecars: false
+
+sidecars:
+  tr-auth:
+    enabled: true
+    urlEnv: TR_AUTH_URL
+    port: 8001
+  revolut-auth:
+    enabled: true
+    urlEnv: REVOLUT_AUTH_URL
+    port: 8002
+    # Runs Xvfb + Camoufox/Firefox via sidecar-camoufox; sharing the process
+    # namespace makes the pause container PID 1 so orphaned browser processes
+    # are reaped (matching amex-auth and bnp-auth).
+    shareProcessNamespace: true
+    podSecurityContext:
+      # The PVC hides the image's chown; Kubernetes grants this supplemental group write access.
+      fsGroup: 1000
+    # Browser profiles that keep the Revolut session between syncs.
+    persistence:
+      enabled: true
+      mountPath: /data/revolut-profiles
+      existingClaim: ""
+      storageClass: ""
+      accessModes:
+        - ReadWriteOnce
+      size: 1Gi
+  bourso-auth:
+    enabled: true
+    urlEnv: BOURSO_AUTH_URL
+    port: 8001
+  banque-populaire-auth:
+    enabled: true
+    urlEnv: BANQUE_POPULAIRE_AUTH_URL
+    port: 8001
+    env:
+      CE_LOG_PRODUCT_DETAILS: ""
+  caisse-epargne-auth:
+    enabled: true
+    urlEnv: CAISSE_EPARGNE_AUTH_URL
+    port: 8001
+    # Diagnostics only: "1" adds the bank's catalogue product name to the log line of a
+    # contract Picsou does not import (see services/caisse-epargne-auth/README.md).
+    env:
+      CE_LOG_PRODUCT_DETAILS: ""
+  bnp-auth:
+    enabled: true
+    urlEnv: BNP_AUTH_URL
+    port: 8001
+    # Compose runs this one with `init: true` so orphaned browser processes are
+    # reaped. Sharing the process namespace makes the pause container PID 1,
+    # which does the same.
+    shareProcessNamespace: true
+  lbp-auth:
+    enabled: true
+    urlEnv: LBP_AUTH_URL
+    port: 8001
+    # Emergency pins when the bank rotates its CloudFront distributions faster
+    # than a release (comma-separated, empty by default: unknown distributions
+    # are auto-admitted on first sight).
+    env:
+      LBP_EXTRA_CDN_HOSTS: ""
+  bourse-direct-auth:
+    enabled: true
+    urlEnv: BOURSE_DIRECT_AUTH_URL
+    port: 8001
+  amundi-auth:
+    enabled: true
+    urlEnv: AMUNDI_AUTH_URL
+    port: 8001
+  fortuneo-auth:
+    enabled: true
+    urlEnv: FORTUNEO_AUTH_URL
+    port: 8001
+  corum-auth:
+    enabled: true
+    urlEnv: CORUM_AUTH_URL
+    port: 8001
+  bricks-auth:
+    enabled: true
+    urlEnv: BRICKS_AUTH_URL
+    port: 8001
+    # Camoufox, like amex-auth: the pause container as PID 1 reaps orphaned browser processes.
+    shareProcessNamespace: true
+  premiere-brique-auth:
+    enabled: true
+    urlEnv: PREMIERE_BRIQUE_AUTH_URL
+    port: 8001
+    # Camoufox, like amex-auth: the pause container as PID 1 reaps orphaned browser processes.
+    shareProcessNamespace: true
+  sofidy-auth:
+    enabled: true
+    urlEnv: SOFIDY_AUTH_URL
+    port: 8001
+  amex-auth:
+    enabled: true
+    urlEnv: AMEX_AUTH_URL
+    port: 8001
+    # Compose runs this one with `init: true` so orphaned browser processes are
+    # reaped. Sharing the process namespace makes the pause container PID 1,
+    # which does the same.
+    shareProcessNamespace: true
+    # Compose sets `shm_size: 512m`: Firefox crashes on the 64 MB /dev/shm default.
+    # An in-memory emptyDir mounted on /dev/shm gives it the same room. It counts
+    # against the container memory limit.
+    shm:
+      sizeLimit: 512Mi
+    podSecurityContext:
+      # The PVC hides the image's chown; Kubernetes grants this supplemental group write access.
+      fsGroup: 1000
+    # Firefox profiles: they keep AMEX's trusted-device cookie between logins.
+    persistence:
+      enabled: true
+      mountPath: /data
+      existingClaim: ""
+      storageClass: ""
+      accessModes:
+        - ReadWriteOnce
+      size: 1Gi
+  degiro-auth:
+    enabled: true
+    urlEnv: DEGIRO_AUTH_URL
+    port: 8001
+  cmes-auth:
+    enabled: true
+    urlEnv: CMES_AUTH_URL
+    port: 8001
+  natixis-auth:
+    enabled: true
+    urlEnv: NATIXIS_AUTH_URL
+    port: 8001
+  cic-auth:
+    enabled: true
+    urlEnv: CIC_AUTH_URL
+    port: 8001
+  # Off until the backend connector lands (docs/features/credit-agricole.md): nothing calls it yet.
+  credit-agricole-auth:
+    enabled: false
+    urlEnv: CREDIT_AGRICOLE_AUTH_URL
+    port: 8001
+
+# Any sidecar entry also accepts: image.repository (default
+# <global.imageRepository>/<sidecar>), image.tag, image.pullPolicy,
+# resources, env (map), extraEnv, podAnnotations, nodeSelector, tolerations,
+# affinity, podSecurityContext, securityContext, persistence, shm.sizeLimit, shareProcessNamespace,
+# readinessProbe and livenessProbe, overriding sidecarDefaults.
+
+# ── PostgreSQL ─────────────────────────────────────────────────────────────
+#
+# A single-instance PostgreSQL, equivalent to the Compose `db` service. For
+# anything you care about, prefer an operator-managed cluster (CloudNativePG, …)
+# and set postgresql.enabled=false with externalDatabase below.
+postgresql:
+  enabled: true
+  # Subdirectory avoids lost+found on fresh volumes. For a Compose volume with
+  # PG_VERSION at its root, set /var/lib/postgresql/data before the first start.
+  pgdata: /var/lib/postgresql/data/pgdata
+  image:
+    repository: postgres
+    tag: 16-alpine
+    pullPolicy: ""
+  database: picsou
+  username: picsou
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 8Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  podSecurityContext: {}
+  securityContext:
+    allowPrivilegeEscalation: false
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+externalDatabase:
+  host: ""
+  port: 5432
+  database: picsou
+  username: picsou
+  # Secret and key holding the password. Empty means the chart's secret
+  # (secrets.existingSecret or the generated one), key postgres-password.
+  # External databases require this Secret, secrets.existingSecret, or an explicit
+  # secrets.postgresPassword matching the existing database password.
+  existingSecret: ""
+  passwordKey: postgres-password
+  # Appended to the JDBC URL.
+  jdbcParams: sslmode=prefer
+
+# ── Network policies ───────────────────────────────────────────────────────
+#
+# Mirrors the Compose isolation: only the app may reach the sidecars and the
+# database. Sidecars keep unrestricted egress, they talk to the providers,
+# except amex-auth (see amexEgress).
+networkPolicy:
+  enabled: true
+  # amex-auth runs a Firefox a card member drives: it gets DNS and public HTTPS
+  # only. Private, link-local (cloud metadata included), CGNAT and loopback
+  # ranges are blocked, which covers the usual pod and service CIDRs. Add yours
+  # to extraBlockedCidrs when they are public or outside those ranges.
+  amexEgress:
+    enabled: true
+    # Namespace of the cluster DNS (kube-system, openshift-dns, ...).
+    dnsNamespace: kube-system
+    extraBlockedCidrs: []
+  # Peers allowed to reach the app on its HTTP port (typically the ingress
+  # controller's namespace). Empty leaves the app unrestricted.
+  appIngressFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx

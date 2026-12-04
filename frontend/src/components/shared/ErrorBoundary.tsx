@@ -1,0 +1,58 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@astryxdesign/core/Button'
+import { Icon } from '@astryxdesign/core/Icon'
+import { ArrowsClockwise } from '@phosphor-icons/react'
+import { captureException } from '@/lib/telemetry'
+import { PublicCard, PublicPage } from '@/components/shared/PublicPage'
+
+interface Props {
+  children: ReactNode
+  fallback?: ReactNode
+}
+
+interface State {
+  hasError: boolean
+}
+
+function CrashFallback() {
+  const { t } = useTranslation()
+  return (
+    <PublicPage>
+      <PublicCard title={t('error.crashTitle')} subtitle={t('error.crashDesc')}>
+        <Button
+          label={t('error.reload')}
+          variant="primary"
+          icon={<Icon icon={ArrowsClockwise} />}
+          onClick={() => window.location.reload()}
+          className="w-full"
+        />
+      </PublicCard>
+    </PublicPage>
+  )
+}
+
+export class ErrorBoundary extends Component<Props, State> {
+  constructor(props: Props) {
+    super(props)
+    this.state = { hasError: false }
+  }
+
+  static getDerivedStateFromError(): State {
+    return { hasError: true }
+  }
+
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error('ErrorBoundary caught:', error, errorInfo)
+    // No-op unless the instance opted in; the scrubber strips the message before it leaves.
+    captureException(error)
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback || <CrashFallback />
+    }
+    return this.props.children
+  }
+}
